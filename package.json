@@ -1,0 +1,24 @@
+{
+  "name": "smart-balai-kota",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Smart Balai Kota — platform terintegrasi Sekretariat Daerah",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace apps/api run start:dev",
+    "dev:web": "npm --workspace apps/web run dev",
+    "build": "npm --workspaces --if-present run build",
+    "test": "npm --workspaces --if-present run test",
+    "lint": "npm --workspaces --if-present run lint",
+    "prisma:migrate": "npm --workspace apps/api run prisma:migrate",
+    "prisma:seed": "npm --workspace apps/api run prisma:seed",
+    "infra:up": "docker compose up -d postgres minio mailhog",
+    "infra:down": "docker compose down"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

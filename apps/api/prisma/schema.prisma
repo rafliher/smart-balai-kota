@@ -1,0 +1,486 @@
+// =====================================================================
+// Smart Balai Kota — Prisma schema
+// =====================================================================
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [btree_gist, pg_trgm, unaccent]
+}
+
+// =====================================================================
+// Auth / RBAC
+// =====================================================================
+model User {
+  id            String      @id @default(cuid())
+  nama          String
+  email         String      @unique
+  passwordHash  String
+  jabatan       String?
+  instansi      String?
+  isActive      Boolean     @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  // Calendar sync tokens (encrypted at app-layer before write)
+  googleTokens  Json?
+  outlookTokens Json?
+
+  roles                    UserRole[]
+  createdSurat             Surat[]                @relation("SuratCreatedBy")
+  disposisiSent            Disposisi[]            @relation("DisposisiFrom")
+  disposisiReceived        Disposisi[]            @relation("DisposisiTo")
+  timelineEvents           SuratTimelineEvent[]
+  ruanganOwned             Ruangan[]              @relation("RuanganPJ")
+  reservasiPemohon         Reservasi[]            @relation("ReservasiPemohon")
+  reservasiApprover        Reservasi[]            @relation("ReservasiApprover")
+  picKegiatan              KegiatanProtokol[]     @relation("KegiatanPIC")
+  timAnggota               TimProtokolAnggota[]
+  checklistDone            ChecklistItem[]        @relation("ChecklistDoneBy")
+  agendaPic                Agenda[]               @relation("AgendaPIC")
+  agendaPeserta            AgendaPeserta[]
+  notifications            Notification[]
+  auditLogs                AuditLog[]
+  attachments              Attachment[]
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique // SUPER_ADMIN, ADMIN_SETDA, ...
+  label       String
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id    String           @id @default(cuid())
+  key   String           @unique // e.g. "surat.create", "agenda.approve"
+  label String
+  roles RolePermission[]
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+// =====================================================================
+// Cross-cutting: AuditLog, Notification, Attachment
+// =====================================================================
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String   // e.g. "surat.create"
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model Attachment {
+  id           String   @id @default(cuid())
+  ownerType    String   // "SURAT" | "RUANGAN" | "KEGIATAN" | "LAPORAN"
+  ownerId      String
+  filename     String
+  mimeType     String
+  size         Int
+  minioKey     String
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  uploadedBy User? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([ownerType, ownerId])
+}
+
+// =====================================================================
+// MODUL 1 — Surat
+// =====================================================================
+enum SuratStatus {
+  DITERIMA
+  DIVERIFIKASI
+  DIDISPOSISI
+  DIPROSES
+  SELESAI
+  ARSIP
+}
+
+enum SuratPrioritas {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum PimpinanTarget {
+  GUBERNUR
+  WAGUB
+  SEKDA
+}
+
+enum KlasifikasiSurat {
+  BIASA
+  PENTING
+  RAHASIA
+  SANGAT_RAHASIA
+}
+
+enum DisposisiStatus {
+  PENDING
+  ON_PROGRESS
+  SELESAI
+}
+
+model Surat {
+  id              String           @id @default(cuid())
+  nomorSurat      String           @unique
+  tanggalSurat    DateTime
+  pengirim        String
+  perihal         String
+  klasifikasi     KlasifikasiSurat @default(BIASA)
+  prioritas       SuratPrioritas   @default(NORMAL)
+  pimpinanTarget  PimpinanTarget
+  status          SuratStatus      @default(DITERIMA)
+  ringkasan       String?
+  createdById     String
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  createdBy       User                 @relation("SuratCreatedBy", fields: [createdById], references: [id])
+  disposisi       Disposisi[]
+  timelineEvents  SuratTimelineEvent[]
+
+  @@index([status])
+  @@index([prioritas])
+  @@index([pimpinanTarget])
+  @@index([tanggalSurat])
+}
+
+model Disposisi {
+  id                String          @id @default(cuid())
+  suratId           String
+  dariUserId        String
+  kepadaUserId      String
+  catatan           String
+  deadline          DateTime?
+  status            DisposisiStatus @default(PENDING)
+  parentDisposisiId String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  surat            Surat       @relation(fields: [suratId], references: [id], onDelete: Cascade)
+  dari             User        @relation("DisposisiFrom", fields: [dariUserId], references: [id])
+  kepada           User        @relation("DisposisiTo", fields: [kepadaUserId], references: [id])
+  parentDisposisi  Disposisi?  @relation("DisposisiTree", fields: [parentDisposisiId], references: [id])
+  childDisposisi   Disposisi[] @relation("DisposisiTree")
+
+  @@index([suratId])
+  @@index([kepadaUserId, status])
+}
+
+model SuratTimelineEvent {
+  id        String   @id @default(cuid())
+  suratId   String
+  eventType String   // e.g. "STATUS_CHANGED", "DISPOSISI_CREATED", "NOTE"
+  actorId   String?
+  note      String?
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  surat Surat @relation(fields: [suratId], references: [id], onDelete: Cascade)
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([suratId, createdAt])
+}
+
+// =====================================================================
+// MODUL 2 — Reservasi Ruangan
+// =====================================================================
+enum ReservasiStatus {
+  DRAFT
+  MENUNGGU_PERSETUJUAN
+  DISETUJUI
+  DITOLAK
+  SELESAI
+}
+
+enum FasilitasKey {
+  LCD
+  SOUND
+  VICON
+  AC
+  INTERNET
+}
+
+model Ruangan {
+  id                 String   @id @default(cuid())
+  nama               String
+  lokasi             String
+  kapasitas          Int
+  deskripsi          String?
+  fotoMinioKey       String?
+  penanggungJawabId  String?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  penanggungJawab User?              @relation("RuanganPJ", fields: [penanggungJawabId], references: [id], onDelete: SetNull)
+  fasilitas       RuanganFasilitas[]
+  reservasi       Reservasi[]
+}
+
+model RuanganFasilitas {
+  ruanganId String
+  fasilitas FasilitasKey
+
+  ruangan Ruangan @relation(fields: [ruanganId], references: [id], onDelete: Cascade)
+
+  @@id([ruanganId, fasilitas])
+}
+
+model Reservasi {
+  id            String          @id @default(cuid())
+  ruanganId     String
+  pemohonId     String
+  instansi      String
+  agenda        String
+  tanggal       DateTime        @db.Date
+  jamMulai      DateTime
+  jamSelesai    DateTime
+  jumlahPeserta Int
+  status        ReservasiStatus @default(MENUNGGU_PERSETUJUAN)
+  approvedById  String?
+  approvedAt    DateTime?
+  alasanTolak   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  ruangan    Ruangan @relation(fields: [ruanganId], references: [id], onDelete: Cascade)
+  pemohon    User    @relation("ReservasiPemohon", fields: [pemohonId], references: [id])
+  approvedBy User?   @relation("ReservasiApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([ruanganId, tanggal])
+  @@index([status])
+  @@index([pemohonId])
+}
+
+// =====================================================================
+// MODUL 3 — Protokol / Kegiatan VVIP
+// =====================================================================
+enum JenisVVIP {
+  GUBERNUR
+  WAGUB
+  SEKDA
+  MENTERI
+  PRESIDEN
+  DELEGASI_ASING
+}
+
+enum TimProtokolTipe {
+  PENGAMANAN
+  DOKUMENTASI
+  TRANSPORTASI
+  KESEHATAN
+}
+
+enum ChecklistFase {
+  PRE
+  DURING
+  POST
+}
+
+enum KegiatanStatus {
+  DIRENCANAKAN
+  BERLANGSUNG
+  SELESAI
+  DIBATALKAN
+}
+
+model KegiatanProtokol {
+  id              String         @id @default(cuid())
+  nomorKegiatan   String         @unique
+  nama            String
+  jenisVVIP       JenisVVIP
+  lokasi          String
+  tanggal         DateTime       @db.Date
+  waktuMulai      DateTime
+  waktuSelesai    DateTime
+  penyelenggara   String
+  status          KegiatanStatus @default(DIRENCANAKAN)
+  picUserId       String?
+  catatan         String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  pic       User?           @relation("KegiatanPIC", fields: [picUserId], references: [id], onDelete: SetNull)
+  tim       TimProtokol[]
+  checklist ChecklistItem[]
+  laporan   LaporanKegiatan?
+
+  @@index([tanggal])
+  @@index([status])
+}
+
+model TimProtokol {
+  id          String          @id @default(cuid())
+  kegiatanId  String
+  tipe        TimProtokolTipe
+  picCatatan  String?
+
+  kegiatan KegiatanProtokol     @relation(fields: [kegiatanId], references: [id], onDelete: Cascade)
+  anggota  TimProtokolAnggota[]
+
+  @@unique([kegiatanId, tipe])
+}
+
+model TimProtokolAnggota {
+  timId  String
+  userId String
+  peran  String?
+
+  tim  TimProtokol @relation(fields: [timId], references: [id], onDelete: Cascade)
+  user User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([timId, userId])
+}
+
+model ChecklistItem {
+  id         String        @id @default(cuid())
+  kegiatanId String
+  fase       ChecklistFase
+  label      String
+  isDone     Boolean       @default(false)
+  doneAt     DateTime?
+  doneById   String?
+  catatan    String?
+  urutan     Int           @default(0)
+
+  kegiatan KegiatanProtokol @relation(fields: [kegiatanId], references: [id], onDelete: Cascade)
+  doneBy   User?            @relation("ChecklistDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
+
+  @@index([kegiatanId, fase])
+}
+
+model LaporanKegiatan {
+  id                  String   @id @default(cuid())
+  kegiatanId          String   @unique
+  beritaAcaraMinioKey String?
+  ringkasan           String?
+  dokumentasiKeys     String[] @default([])
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  kegiatan KegiatanProtokol @relation(fields: [kegiatanId], references: [id], onDelete: Cascade)
+}
+
+// =====================================================================
+// MODUL 4 — Agenda Pimpinan
+// =====================================================================
+enum AgendaStatus {
+  DRAFT
+  MENUNGGU_KONFIRMASI
+  DISETUJUI
+  BERLANGSUNG
+  SELESAI
+  DIBATALKAN
+}
+
+enum ReminderChannel {
+  EMAIL
+  WA
+  PUSH
+}
+
+enum ExternalCalendarProvider {
+  GOOGLE
+  OUTLOOK
+}
+
+model Agenda {
+  id                  String                    @id @default(cuid())
+  pimpinan            PimpinanTarget
+  judul               String
+  lokasi              String
+  deskripsi           String?
+  waktuMulai          DateTime
+  waktuSelesai        DateTime
+  picUserId           String?
+  status              AgendaStatus              @default(DRAFT)
+  externalCalendarId  String?
+  externalProvider    ExternalCalendarProvider?
+  createdAt           DateTime                  @default(now())
+  updatedAt           DateTime                  @updatedAt
+
+  pic       User?             @relation("AgendaPIC", fields: [picUserId], references: [id], onDelete: SetNull)
+  peserta   AgendaPeserta[]
+  reminders AgendaReminder[]
+
+  @@index([pimpinan, waktuMulai])
+  @@index([status])
+}
+
+model AgendaPeserta {
+  id           String  @id @default(cuid())
+  agendaId     String
+  userId       String?
+  namaExternal String?
+  kontak       String?
+
+  agenda Agenda @relation(fields: [agendaId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([agendaId])
+}
+
+model AgendaReminder {
+  id            String          @id @default(cuid())
+  agendaId      String
+  offsetMinutes Int
+  channel       ReminderChannel
+  sentAt        DateTime?
+
+  agenda Agenda @relation(fields: [agendaId], references: [id], onDelete: Cascade)
+
+  @@unique([agendaId, offsetMinutes, channel])
+}
